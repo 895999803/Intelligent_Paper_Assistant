@@ -1,0 +1,240 @@
+package com.example.agentapp.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.agentapp.data.PapersManager
+import com.example.agentapp.domain.model.Message
+import com.example.agentapp.domain.model.MessageRole
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QAScreen(
+    paperId: String,
+    onBackClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val papersManager = remember { PapersManager.getInstance(context) }
+    
+    // 检查论文是否已注入数据
+    var hasInjectedData by remember { mutableStateOf(false) }
+    var showInjectionDialog by remember { mutableStateOf(false) }
+    var isInjecting by remember { mutableStateOf(false) }
+    var injectionProgress by remember { mutableStateOf(0 to 0) }
+    
+    // 初始化时检查
+    LaunchedEffect(paperId) {
+        hasInjectedData = papersManager.hasChunks(paperId)
+        if (!hasInjectedData) {
+            showInjectionDialog = true
+        }
+    }
+
+    var question by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val messages = remember {
+        mutableStateListOf(
+            Message(role = MessageRole.SYSTEM, content = "你是一个学术论文助手，可以根据提供的论文内容回答问题。"),
+            Message(role = MessageRole.USER, content = "这篇论文的主要创新点是什么？"),
+            Message(role = MessageRole.ASSISTANT, content = "这是一篇模拟的回答。实际实现时，需要连接LLM来生成答案。")
+        )
+    }
+
+    // 数据注入对话框
+    if (showInjectionDialog) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("需要先注入数据") },
+            text = { Text("问答功能需要先提取PDF内容并生成向量数据。是否现在执行数据注入？") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showInjectionDialog = false
+                        isInjecting = true
+                        
+                        // 获取论文信息
+                        val paper = papersManager.papers.value.find { it.id == paperId }
+                        if (paper != null) {
+                            // 调用数据注入
+                            kotlinx.coroutines.MainScope().launch {
+                                papersManager.addPaperWithEmbedding(
+                                    paper = paper,
+                                    onProgress = { current, total ->
+                                        injectionProgress = current to total
+                                    },
+                                    onComplete = { success ->
+                                        isInjecting = false
+                                        hasInjectedData = success
+                                        if (success) {
+                                            // 注入成功，可以开始问答
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                ) {
+                    Text("开始注入")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showInjectionDialog = false
+                    onBackClick()
+                }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    // 注入中对话框
+    if (isInjecting) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("正在注入数据") },
+            text = { 
+                Column {
+                    Text("正在提取PDF内容并生成向量...")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { 
+                            if (injectionProgress.second > 0) {
+                                injectionProgress.first.toFloat() / injectionProgress.second
+                            } else 0f
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("${injectionProgress.first} / ${injectionProgress.second}", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { }
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("论文问答") },
+                navigationIcon = {
+                    IconButton(onClick = onBackClick) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    // 显示注入状态
+                    if (hasInjectedData) {
+                        Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = "已注入",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                    }
+                }
+            )
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+        ) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                state = listState,
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(messages) { message ->
+                    MessageBubble(message = message)
+                }
+            }
+            
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = question,
+                    onValueChange = { question = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("输入问题...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    enabled = hasInjectedData && !isInjecting
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                IconButton(
+                    onClick = {
+                        if (question.isNotBlank() && hasInjectedData) {
+                            messages.add(Message(role = MessageRole.USER, content = question))
+                            messages.add(Message(role = MessageRole.ASSISTANT, content = "这是一个模拟的回答。实际实现时，需要连接LLM来生成答案。"))
+                            question = ""
+                        }
+                    },
+                    enabled = question.isNotBlank() && hasInjectedData && !isInjecting
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "发送")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageBubble(message: Message) {
+    val isUser = message.role == MessageRole.USER
+    val bubbleColor = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer
+    
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 280.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(bubbleColor)
+                .padding(12.dp)
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (isUser) Icons.Default.Person else Icons.Default.Star, 
+                        contentDescription = null, 
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        when (message.role) {
+                            MessageRole.USER -> "你"
+                            MessageRole.ASSISTANT -> "AI"
+                            else -> "系统"
+                        },
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(message.content, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}

@@ -1,0 +1,348 @@
+package com.example.agentapp.ui.screens
+
+import android.util.Log
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.agentapp.domain.model.ArxivSearchItem
+import com.example.agentapp.presentation.viewmodel.ArxivSearchViewModel
+
+private const val TAG = "ArxivSearchScreen"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ArxivSearchScreen(
+    initialQuery: String = "",
+    onBackClick: () -> Unit,
+    onPaperImported: () -> Unit
+) {
+    Log.d(TAG, "ArxivSearchScreen composable started with initialQuery: $initialQuery")
+    
+    // 创建 ViewModel
+    val viewModel: ArxivSearchViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return ArxivSearchViewModel() as T
+            }
+        }
+    )
+    
+    val searchResults by viewModel.searchResults.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val error by viewModel.error.collectAsState()
+    val importStatus by viewModel.importStatus.collectAsState()
+
+    var searchQuery by remember { mutableStateOf(initialQuery) }
+    var hasSearched by remember { mutableStateOf(false) }
+
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    // 当有初始查询时自动搜索
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank() && !hasSearched) {
+            Log.d(TAG, "Auto-searching with initial query: $initialQuery")
+            hasSearched = true
+            viewModel.searchPapers(initialQuery, maxResults = 8)
+        }
+    }
+
+    Log.d(TAG, "State: isLoading=$isLoading, hasSearched=$hasSearched, resultsCount=${searchResults.size}")
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("arXiv 搜索") },
+                navigationIcon = {
+                    IconButton(onClick = {
+                        Log.d(TAG, "Back button clicked")
+                        onBackClick()
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { 
+                        Log.v(TAG, "Search query changed: $it")
+                        searchQuery = it 
+                    },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("搜索关键词...") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            Log.d(TAG, "Search action triggered via keyboard, query: $searchQuery")
+                            keyboardController?.hide()
+                            if (searchQuery.isNotBlank()) {
+                                hasSearched = true
+                                viewModel.searchPapers(searchQuery, maxResults = 8)
+                            }
+                        }
+                    ),
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { 
+                                Log.d(TAG, "Clear button clicked")
+                                searchQuery = "" 
+                            }) {
+                                Icon(Icons.Default.Clear, contentDescription = "清除")
+                            }
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledIconButton(
+                    onClick = {
+                        Log.d(TAG, "Search button clicked, query: $searchQuery")
+                        keyboardController?.hide()
+                        if (searchQuery.isNotBlank()) {
+                            hasSearched = true
+                            viewModel.searchPapers(searchQuery, maxResults = 8)
+                        }
+                    },
+                    enabled = searchQuery.isNotBlank() && !isLoading
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else {
+                        Icon(Icons.Default.Search, contentDescription = "搜索")
+                    }
+                }
+            }
+
+            // 显示错误信息
+            error?.let { errorMessage ->
+                Log.w(TAG, "Displaying error: $errorMessage")
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = errorMessage,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { 
+                            Log.d(TAG, "Error dismiss clicked")
+                            viewModel.clearError() 
+                        }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "关闭",
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            when {
+                isLoading -> {
+                    Log.d(TAG, "Showing loading state")
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("正在搜索...")
+                        }
+                    }
+                }
+                searchResults.isNotEmpty() -> {
+                    Log.d(TAG, "Showing ${searchResults.size} search results")
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(searchResults) { item ->
+                            ArxivPaperCard(
+                                item = item,
+                                isImported = importStatus[item.id] == true,
+                                onImportClick = {
+                                    Log.d(TAG, "Import clicked for paper: ${item.id}")
+                                    viewModel.markAsImported(item.id)
+                                    onPaperImported()
+                                }
+                            )
+                        }
+                    }
+                }
+                hasSearched && searchResults.isEmpty() && error == null -> {
+                    Log.d(TAG, "No results found")
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(64.dp),
+                                tint = MaterialTheme.colorScheme.outline
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                "未找到相关论文",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    Log.d(TAG, "Showing initial state (empty search)")
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(64.dp),
+                                tint = MaterialTheme.colorScheme.outline
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                "输入关键词搜索 arXiv 论文",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArxivPaperCard(
+    item: ArxivSearchItem,
+    isImported: Boolean,
+    onImportClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = item.authors.joinToString(", "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = item.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    item.categories.firstOrNull()?.let { category ->
+                        AssistChip(
+                            onClick = { },
+                            label = {
+                                Text(
+                                    category,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.height(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = item.published,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                if (isImported) {
+                    AssistChip(
+                        onClick = { },
+                        label = { Text("已导入") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.height(32.dp)
+                    )
+                } else {
+                    FilledTonalButton(
+                        onClick = onImportClick,
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("导入")
+                    }
+                }
+            }
+        }
+    }
+}

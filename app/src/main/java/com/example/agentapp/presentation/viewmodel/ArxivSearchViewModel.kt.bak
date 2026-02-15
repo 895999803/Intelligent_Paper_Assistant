@@ -1,0 +1,284 @@
+package com.example.agentapp.presentation.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.agentapp.domain.model.ArxivSearchItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.logging.HttpLoggingInterceptor
+import java.util.concurrent.TimeUnit
+
+/**
+ * ArxivSearch ViewModel
+ * 管理 arXiv 论文搜索功能
+ */
+class ArxivSearchViewModel : ViewModel() {
+
+    companion object {
+        private const val TAG = "ArxivSearchVM"
+    }
+
+    private val okHttpClient: OkHttpClient
+
+    init {
+        Log.d(TAG, "Initializing ArxivSearchViewModel")
+        
+        // 创建 OkHttp logging interceptor
+        val loggingInterceptor = HttpLoggingInterceptor { message ->
+            Log.d(TAG, "OkHttp: $message")
+        }.apply {
+            level = HttpLoggingInterceptor.Level.BODY
+        }
+
+        okHttpClient = OkHttpClient.Builder()
+            .addInterceptor(loggingInterceptor)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+        Log.d(TAG, "OkHttpClient created")
+    }
+
+    // UI State
+    private val _searchResults = MutableStateFlow<List<ArxivSearchItem>>(emptyList())
+    val searchResults: StateFlow<List<ArxivSearchItem>> = _searchResults.asStateFlow()
+
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    private val _importStatus = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val importStatus: StateFlow<Map<String, Boolean>> = _importStatus.asStateFlow()
+
+    /**
+     * 搜索 arXiv 论文
+     */
+    fun searchPapers(keyword: String, maxResults: Int = 8) {
+        Log.d(TAG, "searchPapers called with keyword: $keyword, maxResults: $maxResults")
+        
+        if (keyword.isBlank()) {
+            Log.w(TAG, "Keyword is blank, setting error")
+            _error.value = "请输入搜索关键词"
+            return
+        }
+
+        viewModelScope.launch {
+            _isLoading.value = true
+            _error.value = null
+            _searchResults.value = emptyList()
+            
+            Log.d(TAG, "Starting search for: $keyword")
+            
+            try {
+                // 构建 URL - 使用 HTTPS
+                val query = keyword.trim()
+                val url = "https://export.arxiv.org/api/query?search_query=all:$query&max_results=$maxResults&sortBy=relevance&sortOrder=descending"
+                Log.d(TAG, "Making request to: $url")
+                
+                val response = withContext(Dispatchers.IO) {
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                        .get()
+                        .build()
+                    
+                    okHttpClient.newCall(request).execute().use { call ->
+                        call.body?.string() ?: ""
+                    }
+                }
+                
+                Log.d(TAG, "Response length: ${response.length}")
+                Log.d(TAG, "Response preview: ${response.take(500)}")
+                
+                // 解析 XML
+                val results = parseArxivResponse(response)
+                Log.d(TAG, "Parsed ${results.size} entries")
+                
+                if (results.isEmpty()) {
+                    _error.value = "未找到相关论文"
+                } else {
+                    _searchResults.value = results
+                }
+                
+                Log.d(TAG, "Search completed successfully. Found ${results.size} papers")
+                
+            } catch (e: Exception) {
+                Log.e(TAG, "Search failed with exception", e)
+                Log.e(TAG, "Exception message: ${e.message}")
+                Log.e(TAG, "Exception type: ${e.javaClass.name}")
+                _error.value = "搜索失败: ${e.message}"
+            } finally {
+                _isLoading.value = false
+                Log.d(TAG, "Search finished, loading state: false")
+            }
+        }
+    }
+
+    /**
+     * 手动解析 arXiv API 返回的 XML
+     */
+    private fun parseArxivResponse(xml: String): List<ArxivSearchItem> {
+        val results = mutableListOf<ArxivSearchItem>()
+        
+        try {
+            // 提取所有 entry 标签内容
+            val entryStart = "<entry>"
+            val entryEnd = "</entry>"
+            
+            var currentIndex = 0
+            while (true) {
+                val startIndex = xml.indexOf(entryStart, currentIndex)
+                if (startIndex == -1) break
+                
+                val endIndex = xml.indexOf(entryEnd, startIndex)
+                if (endIndex == -1) break
+                
+                val entryXml = xml.substring(startIndex + entryStart.length, endIndex)
+                
+                // 解析 ID
+                val id = extractTag(entryXml, "id")
+                    .removePrefix("http://arxiv.org/abs/")
+                    .removePrefix("https://arxiv.org/abs/")
+                    .trim()
+                
+                // 解析标题
+                val title = extractTag(entryXml, "title")
+                    .replace("\n", " ")
+                    .replace("\r", " ")
+                    .trim()
+                
+                // 解析摘要
+                val summary = extractTag(entryXml, "summary")
+                    .replace("\n", " ")
+                    .replace("\r", " ")
+                    .trim()
+                
+                // 解析发布日期
+                val published = extractTag(entryXml, "published").take(10)
+                
+                // 解析作者 - 可能多个
+                val authors = mutableListOf<String>()
+                var authorStart = 0
+                while (true) {
+                    val nameStart = entryXml.indexOf("<name>", authorStart)
+                    if (nameStart == -1) break
+                    val nameEnd = entryXml.indexOf("</name>", nameStart)
+                    if (nameEnd == -1) break
+                    val authorName = entryXml.substring(nameStart + 6, nameEnd).trim()
+                    if (authorName.isNotEmpty()) {
+                        authors.add(authorName)
+                    }
+                    authorStart = nameEnd + 7
+                }
+                
+                // 解析分类
+                val categories = mutableListOf<String>()
+                var catStart = 0
+                while (true) {
+                    val termIndex = entryXml.indexOf("term=\"", catStart)
+                    if (termIndex == -1) break
+                    val termEnd = entryXml.indexOf("\"", termIndex + 6)
+                    if (termEnd == -1) break
+                    val category = entryXml.substring(termIndex + 6, termEnd).trim()
+                    if (category.isNotEmpty()) {
+                        categories.add(category)
+                    }
+                    catStart = termEnd + 1
+                }
+                
+                // 解析 PDF 链接
+                var pdfUrl = ""
+                var linkStart = 0
+                while (true) {
+                    val linkTitleStart = entryXml.indexOf("title=\"pdf\"", linkStart)
+                    if (linkTitleStart == -1) break
+                    val hrefStart = entryXml.indexOf("href=\"", linkTitleStart)
+                    if (hrefStart == -1) break
+                    val hrefEnd = entryXml.indexOf("\"", hrefStart + 6)
+                    if (hrefEnd == -1) break
+                    pdfUrl = entryXml.substring(hrefStart + 6, hrefEnd)
+                    break
+                }
+                
+                if (title.isNotEmpty()) {
+                    results.add(
+                        ArxivSearchItem(
+                            id = id,
+                            title = title,
+                            summary = summary,
+                            authors = authors,
+                            categories = categories,
+                            published = published,
+                            pdfUrl = pdfUrl,
+                            isImported = false
+                        )
+                    )
+                }
+                
+                currentIndex = endIndex + entryEnd.length
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error parsing XML", e)
+        }
+        
+        return results
+    }
+
+    /**
+     * 提取 XML 标签内容
+     */
+    private fun extractTag(xml: String, tag: String): String {
+        val startTag = "<$tag>"
+        val endTag = "</$tag>"
+        
+        val startIndex = xml.indexOf(startTag)
+        if (startIndex == -1) return ""
+        
+        val endIndex = xml.indexOf(endTag, startIndex + startTag.length)
+        if (endIndex == -1) return ""
+        
+        return xml.substring(startIndex + startTag.length, endIndex)
+    }
+
+    /**
+     * 标记论文已导入
+     */
+    fun markAsImported(paperId: String) {
+        Log.d(TAG, "markAsImported called for paper: $paperId")
+        _importStatus.value = _importStatus.value + (paperId to true)
+    }
+
+    /**
+     * 检查论文是否已导入
+     */
+    fun isPaperImported(paperId: String): Boolean {
+        return _importStatus.value[paperId] == true
+    }
+
+    /**
+     * 清除搜索结果
+     */
+    fun clearResults() {
+        Log.d(TAG, "clearResults called")
+        _searchResults.value = emptyList()
+        _importStatus.value = emptyMap()
+    }
+
+    /**
+     * 清除错误
+     */
+    fun clearError() {
+        Log.d(TAG, "clearError called")
+        _error.value = null
+    }
+}

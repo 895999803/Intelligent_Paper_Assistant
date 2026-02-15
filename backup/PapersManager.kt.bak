@@ -1,0 +1,54 @@
+package com.example.agentapp.data
+
+import com.example.agentapp.domain.model.Paper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * 论文管理器 - 在页面间共享论文数据
+ * 这是一个简单的内存存储，重启App后会丢失
+ */
+object PapersManager {
+    
+    private val _papers = MutableStateFlow<List<Paper>>(emptyList())
+    val papers: StateFlow<List<Paper>> = _papers.asStateFlow()
+    
+    /**
+     * 添加论文
+     */
+    fun addPaper(paper: Paper) {
+        _papers.value = _papers.value + paper
+    }
+    
+    /**
+     * 移除论文
+     */
+    fun removePaper(paperId: String) {
+        _papers.value = _papers.value.filter { it.id != paperId }
+    }
+    
+    /**
+     * 获取所有论文
+     */
+    fun getPapers(): List<Paper> = _papers.value
+    
+    /**
+     * 获取论文数量
+     */
+    fun getPaperCount(): Int = _papers.value.size
+    
+    /**
+     * 检查论文是否已存在
+     */
+    fun hasPaper(paperId: String): Boolean {
+        return _papers.value.any { it.id == paperId }
+    }
+    
+    /**
+     * 清空所有论文
+     */
+    fun clear() {
+        _papers.value = emptyList()
+    }
+}

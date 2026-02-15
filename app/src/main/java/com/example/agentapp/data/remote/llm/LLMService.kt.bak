@@ -1,0 +1,283 @@
+package com.example.agentapp.data.remote.llm
+
+import android.content.Context
+import com.example.agentapp.data.local.datastore.PreferencesManager
+import com.example.agentapp.domain.model.LLMProviderType
+import kotlinx.coroutines.flow.first
+
+/**
+ * LLM 服务 - 统一调用接口
+ * 提供简洁的 API 供各模块调用 LLM，无需关心底层实现
+ */
+class LLMService(context: Context) {
+
+    private val preferencesManager = PreferencesManager(context)
+    private val context_ = context.applicationContext
+
+    companion object {
+        @Volatile
+        private var instance: LLMService? = null
+        private var initialized = false
+
+        fun getInstance(context: Context): LLMService {
+            return instance ?: synchronized(this) {
+                instance ?: LLMService(context.applicationContext).also { instance = it }
+            }
+        }
+        
+        fun init(context: Context) {
+            if (!initialized) {
+                PromptManager.init(context)
+                initialized = true
+            }
+        }
+    }
+    
+    init {
+        // 确保 PromptManager 已初始化
+        if (!LLMService.initialized) {
+            LLMService.init(context_)
+        }
+    }
+
+    /**
+     * 生成论文摘要
+     * @param title 论文标题
+     * @param authors 作者
+     * @param abstract 原始摘要
+     * @return Result<String> - 生成的摘要或错误
+     */
+    suspend fun generateSummary(
+        title: String,
+        authors: String,
+        abstract: String
+    ): Result<String> {
+        return callLLM { provider ->
+            val prompt = PromptManager.getPaperSummaryPrompt(title, authors, abstract)
+            val systemPrompt = PromptManager.getSystemPrompt("paper_assistant")
+            
+            val messages = listOf(
+                ChatMessage(MessageRole.SYSTEM, systemPrompt),
+                ChatMessage(MessageRole.USER, prompt)
+            )
+            
+            provider.chat(messages)
+        }
+    }
+
+    /**
+     * 论文问答
+     * @param question 用户问题
+     * @param context 参考上下文
+     * @return Result<String> - 回答或错误
+     */
+    suspend fun answerQuestion(
+        question: String,
+        context: String
+    ): Result<String> {
+        return callLLM { provider ->
+            val prompt = PromptManager.getQAPrompt(question, context)
+            val systemPrompt = PromptManager.getSystemPrompt("qa_assistant")
+            
+            val messages = listOf(
+                ChatMessage(MessageRole.SYSTEM, systemPrompt),
+                ChatMessage(MessageRole.USER, prompt)
+            )
+            
+            provider.chat(messages)
+        }
+    }
+
+    /**
+     * 翻译文本
+     * @param text 待翻译文本
+     * @param targetLanguage 目标语言
+     * @return Result<String> - 翻译结果或错误
+     */
+    suspend fun translate(
+        text: String,
+        targetLanguage: String = "中文"
+    ): Result<String> {
+        return callLLM { provider ->
+            val prompt = PromptManager.getTranslationPrompt(text, targetLanguage)
+            val systemPrompt = PromptManager.getSystemPrompt("translator")
+            
+            val messages = listOf(
+                ChatMessage(MessageRole.SYSTEM, systemPrompt),
+                ChatMessage(MessageRole.USER, prompt)
+            )
+            
+            provider.chat(messages)
+        }
+    }
+
+    /**
+     * 生成论文详细总结
+     * @param pdfText PDF提取的文本内容
+     * @return Result<String> - 论文总结或错误
+     */
+    suspend fun generatePaperSummary(
+        pdfText: String
+    ): Result<String> {
+        return callLLM { provider ->
+            val prompt = PromptManager.getPaperSummarizationPrompt(pdfText)
+            val systemPrompt = PromptManager.getSystemPrompt("paper_assistant")
+            
+            val messages = listOf(
+                ChatMessage(MessageRole.SYSTEM, systemPrompt),
+                ChatMessage(MessageRole.USER, prompt)
+            )
+            
+            provider.chat(messages)
+        }
+    }
+
+    /**
+     * 生成 Chunk 的语义编码（关键词和语义描述）
+     * 用于存储时为每个 chunk 生成语义信息
+     * @param chunkText PDF chunk 文本内容
+     * @return Result<SemanticEncoding> - 包含关键词和语义描述，或错误
+     */
+    suspend fun generateChunkEncoding(
+        chunkText: String
+    ): Result<SemanticEncoding> {
+        return callLLM { provider ->
+            val prompt = PromptManager.getChunkEncodingPrompt(chunkText)
+            val systemPrompt = PromptManager.getSystemPrompt("paper_assistant")
+            
+            val messages = listOf(
+                ChatMessage(MessageRole.SYSTEM, systemPrompt),
+                ChatMessage(MessageRole.USER, prompt)
+            )
+            
+            val response = provider.chat(messages)
+            response.map { parseSemanticEncoding(it) }
+        }
+    }
+
+    /**
+     * 生成问题的语义编码（关键词）
+     * 用于检索时将用户问题转换为关键词
+     * @param question 用户问题
+     * @return Result<QueryEncoding> - 包含关键词，或错误
+     */
+    suspend fun generateQueryEncoding(
+        question: String
+    ): Result<QueryEncoding> {
+        return callLLM { provider ->
+            val prompt = PromptManager.getQueryEncodingPrompt(question)
+            val systemPrompt = PromptManager.getSystemPrompt("qa_assistant")
+            
+            val messages = listOf(
+                ChatMessage(MessageRole.SYSTEM, systemPrompt),
+                ChatMessage(MessageRole.USER, prompt)
+            )
+            
+            val response = provider.chat(messages)
+            response.map { parseQueryEncoding(it) }
+        }
+    }
+
+    /**
+     * 解析语义编码响应
+     * 期望格式：
+     * 关键词：keyword1, keyword2, keyword3, ...
+     * 语义描述：一句话概括这段内容的主要含义
+     */
+    private fun parseSemanticEncoding(response: String): SemanticEncoding {
+        var keywords = ""
+        var semanticDesc = ""
+        
+        val lines = response.split("\n")
+        for (line in lines) {
+            when {
+                line.startsWith("关键词：") || line.startsWith("关键词:") -> {
+                    keywords = line.substringAfter("关键词：").substringAfter("关键词:").trim()
+                }
+                line.startsWith("语义描述：") || line.startsWith("语义描述:") -> {
+                    semanticDesc = line.substringAfter("语义描述：").substringAfter("语义描述:").trim()
+                }
+            }
+        }
+        
+        // 如果解析失败，使用原始文本
+        if (keywords.isBlank()) {
+            keywords = response.take(200)
+        }
+        if (semanticDesc.isBlank()) {
+            semanticDesc = response.take(100)
+        }
+        
+        return SemanticEncoding(keywords, semanticDesc)
+    }
+
+    /**
+     * 解析问题编码响应
+     * 期望格式：
+     * 关键词：keyword1, keyword2, keyword3, ...
+     */
+    private fun parseQueryEncoding(response: String): QueryEncoding {
+        var keywords = ""
+        
+        val lines = response.split("\n")
+        for (line in lines) {
+            when {
+                line.startsWith("关键词：") || line.startsWith("关键词:") -> {
+                    keywords = line.substringAfter("关键词：").substringAfter("关键词:").trim()
+                }
+            }
+        }
+        
+        // 如果解析失败，使用原始文本
+        if (keywords.isBlank()) {
+            keywords = response.take(200)
+        }
+        
+        return QueryEncoding(keywords)
+    }
+
+    /**
+     * 检查是否已配置 LLM
+     */
+    suspend fun isConfigured(): Boolean {
+        return try {
+            val selectedProvider = preferencesManager.selectedProvider.first()
+            val provider = LLMFactory.createProvider(context_, preferencesManager.getDataStore(), selectedProvider)
+            provider.isConfiguredAsync()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 获取当前选中的 Provider 显示名称
+     */
+    suspend fun getCurrentProviderName(): String {
+        return try {
+            val selectedProvider = preferencesManager.selectedProvider.first()
+            val provider = LLMFactory.createProvider(context_, preferencesManager.getDataStore(), selectedProvider)
+            provider.getDisplayName()
+        } catch (e: Exception) {
+            "未知"
+        }
+    }
+
+    /**
+     * 通用 LLM 调用
+     * @param block 调用 Lambda，传入 provider，返回 Result
+     */
+    private suspend fun <T> callLLM(block: suspend (LLMProvider) -> Result<T>): Result<T> {
+        return try {
+            val selectedProvider = preferencesManager.selectedProvider.first()
+            val provider = LLMFactory.createProvider(context_, preferencesManager.getDataStore(), selectedProvider)
+            
+            if (!provider.isConfiguredAsync()) {
+                return Result.failure(Exception("请先在设置页面配置 API Key 和模型：设置 → LLM后端选择 → 输入API Key"))
+            }
+            
+            block(provider)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}
